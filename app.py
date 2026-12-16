@@ -1,12 +1,10 @@
 
 import os
+import requests
 import streamlit as st
-from google import genai
-from google.genai import types
 
 # ==========================================================
-# SAKURA SUSHI - Japanese restaurant ordering website
-# + GEMINI AI CHATBOT
+# SAKURA SUSHI
 # ==========================================================
 
 st.set_page_config(
@@ -32,20 +30,17 @@ def get_api_key():
         key = st.secrets.get("gemini", {}).get("api_key", "")
         if key:
             return key
-
     except Exception:
         pass
 
     return os.getenv("GEMINI_API_KEY", "")
 
 
-def get_gemini_client():
-    api_key = get_api_key()
-
-    if not api_key:
-        return None
-
-    return genai.Client(api_key=api_key)
+def get_gemini_api_url():
+    return (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        f"models/{GEMINI_MODEL}:generateContent"
+    )
 
 
 # ==========================================================
@@ -54,7 +49,6 @@ def get_gemini_client():
 
 st.markdown("""
 <style>
-
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap');
 
 :root {
@@ -106,7 +100,6 @@ h1, h2, h3 {
         linear-gradient(90deg, rgba(255,255,255,.95), rgba(255,255,255,.55)),
         url("https://images.unsplash.com/photo-1490750967868-88aa4486c946?w=1600")
         center/cover;
-
     padding: 65px 45px;
     border-radius: 16px;
     border: 1px solid var(--border);
@@ -232,7 +225,6 @@ hr {
 }
 
 @media (max-width: 700px) {
-
     .hero {
         padding: 30px 20px;
     }
@@ -240,9 +232,7 @@ hr {
     .hero h1 {
         font-size: 34px;
     }
-
 }
-
 </style>
 """, unsafe_allow_html=True)
 
@@ -256,7 +246,6 @@ hr {
 products = [
 
     # STARTERS
-
     (1, "Chicken Gyoza", "Starters", "6 pieces",
      "Japanese dumplings with a crispy golden base.",
      "Chicken, cabbage, ginger", 6.90,
@@ -282,9 +271,7 @@ products = [
      "Prawns, tempura batter", 7.90,
      "https://images.unsplash.com/photo-1553621042-f6e147245754?w=800"),
 
-
     # MAIN DISHES
-
     (6, "Salmon Maki", "Main Dishes", "8 pieces",
      "Classic maki rolls filled with fresh salmon.",
      "Salmon, rice, nori", 6.50,
@@ -350,9 +337,7 @@ products = [
      "California rolls, maki, nigiri", 34.90,
      "https://images.unsplash.com/photo-1553621042-f6e147245754?w=800"),
 
-
     # DESSERTS
-
     (19, "Mochi Ice Cream", "Desserts", "3 pieces",
      "Soft rice cakes filled with delicious ice cream.",
      "Rice dough, ice cream", 5.90,
@@ -373,9 +358,7 @@ products = [
      "Rice dough, mango, cream", 6.20,
      "https://images.unsplash.com/photo-1563805042-7684c019e1cb?w=800"),
 
-
     # DRINKS
-
     (23, "Ramune Original", "Drinks", "200 ml",
      "The famous Japanese sparkling lemonade.",
      "Carbonated soft drink", 3.50,
@@ -401,9 +384,7 @@ products = [
      "Tea, mango", 3.90,
      "https://images.unsplash.com/photo-1556679343-c7306c1976bc?w=800"),
 
-
     # SET MENUS
-
     (28, "Sakura Lunch", "Set Menus", "14 pieces + 1 drink",
      "The perfect combination for a delicious lunch.",
      "Salmon maki, nigiri, gyoza, drink", 16.90,
@@ -423,7 +404,6 @@ products = [
      "A generous assortment made to share.",
      "California rolls, maki, nigiri", 32.90,
      "https://images.unsplash.com/photo-1553621042-f6e147245754?w=800"),
-
 ]
 
 PRODUCTS = {p[0]: p for p in products}
@@ -453,9 +433,6 @@ if "confirmation" not in st.session_state:
 if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = []
 
-if "gemini_chat" not in st.session_state:
-    st.session_state.gemini_chat = None
-
 
 # ==========================================================
 # GENERAL FUNCTIONS
@@ -466,32 +443,27 @@ def money(amount):
 
 
 def add_to_cart(product_id):
-
     st.session_state.cart[product_id] = (
         st.session_state.cart.get(product_id, 0) + 1
     )
 
 
 def update_quantity(product_id, amount):
-
     new_quantity = (
         st.session_state.cart.get(product_id, 0) + amount
     )
 
     if new_quantity <= 0:
         st.session_state.cart.pop(product_id, None)
-
     else:
         st.session_state.cart[product_id] = new_quantity
 
 
 def get_cart_count():
-
     return sum(st.session_state.cart.values())
 
 
 def get_total():
-
     return sum(
         PRODUCTS[pid][6] * quantity
         for pid, quantity in st.session_state.cart.items()
@@ -499,7 +471,6 @@ def get_total():
 
 
 def navigate(page):
-
     st.session_state.page = page
     st.rerun()
 
@@ -509,110 +480,157 @@ def navigate(page):
 # ==========================================================
 
 def build_menu_context():
-
     menu = []
 
     for product in products:
-
         pid, name, category, quantity, description, ingredients, price, image = product
 
-        menu.append(
-            f"""
-            Product: {name}
-            Category: {category}
-            Portion: {quantity}
-            Description: {description}
-            Ingredients: {ingredients}
-            Price: {money(price)}
-            """
-        )
+        menu.append(f"""
+Product: {name}
+Category: {category}
+Portion: {quantity}
+Description: {description}
+Ingredients: {ingredients}
+Price: {money(price)}
+""")
 
     return "\n".join(menu)
 
 
-def create_gemini_chat():
+def build_system_instruction():
+    return f"""
+You are Sakura Assistant, the virtual assistant of Sakura Sushi,
+a Japanese restaurant.
 
-    client = get_gemini_client()
+YOUR ROLE:
+1. Help customers discover the menu.
+2. Recommend sushi, starters, desserts and drinks.
+3. Explain ingredients and portions.
+4. Provide accurate prices.
+5. Suggest combinations and set menus.
+6. Explain how to use the shopping cart.
+7. Help customers understand the demo checkout.
 
-    if client is None:
-        return None
+IMPORTANT RULES:
+- Be friendly, polite and welcoming.
+- Reply in the same language as the customer.
+- You can communicate in English, French and Vietnamese.
+- Only recommend products listed in the official menu.
+- Never invent prices or ingredients.
+- Never invent discounts or promotions.
+- Never invent delivery times or opening hours.
+- If you do not know something, say so honestly.
+- All prices are in euros.
+- The website uses a demo checkout.
+- No real payment or delivery is arranged.
+- You cannot directly modify the shopping cart.
+- Tell customers to use the Add to cart buttons.
 
-    system_instruction = f"""
-    You are Sakura Assistant, the virtual assistant of Sakura Sushi,
-    a Japanese restaurant.
-
-    YOUR ROLE:
-
-    1. Help customers discover the menu.
-    2. Recommend sushi, starters, desserts and drinks.
-    3. Explain ingredients and portions.
-    4. Provide accurate prices.
-    5. Suggest combinations and set menus.
-    6. Explain how to use the shopping cart.
-    7. Help customers understand the demo checkout.
-
-    IMPORTANT RULES:
-
-    - Be friendly, polite and welcoming.
-    - Reply in the same language as the customer.
-    - You can communicate in English, French and Vietnamese.
-    - Only recommend products listed in the official menu.
-    - Never invent prices or ingredients.
-    - Never invent discounts or promotions.
-    - Never invent delivery times or opening hours.
-    - If you do not know something, say so honestly.
-    - All prices are in euros.
-    - The website uses a demo checkout.
-    - No real payment or delivery is arranged.
-    - You cannot directly modify the shopping cart.
-    - Tell customers to use the Add to cart buttons.
-
-    OFFICIAL SAKURA SUSHI MENU:
-
-    {build_menu_context()}
-    """
-
-    return client.chats.create(
-        model=GEMINI_MODEL,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            max_output_tokens=700
-        )
-    )
+OFFICIAL SAKURA SUSHI MENU:
+{build_menu_context()}
+"""
 
 
-def get_gemini_response(user_message):
+def get_gemini_response():
 
-    if st.session_state.gemini_chat is None:
+    api_key = get_api_key()
 
-        st.session_state.gemini_chat = create_gemini_chat()
-
-    if st.session_state.gemini_chat is None:
-
+    if not api_key:
         return (
             "The chatbot is not configured yet. "
-            "Please add your Gemini API key."
+            "Please add your Gemini API key in Streamlit Secrets."
         )
+
+    # Build the conversation history for Gemini.
+    contents = []
+
+    for message in st.session_state.chat_messages:
+        role = "user" if message["role"] == "user" else "model"
+
+        contents.append({
+            "role": role,
+            "parts": [{"text": message["content"]}]
+        })
+
+    payload = {
+        "system_instruction": {
+            "parts": [
+                {"text": build_system_instruction()}
+            ]
+        },
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.7,
+            "maxOutputTokens": 700
+        }
+    }
 
     try:
-
-        response = st.session_state.gemini_chat.send_message(
-            user_message
+        response = requests.post(
+            get_gemini_api_url(),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key
+            },
+            json=payload,
+            timeout=45
         )
 
-        if response.text:
-            return response.text
+        if response.status_code != 200:
+            print(
+                "Gemini API error:",
+                response.status_code,
+                response.text
+            )
 
-        return "Sorry, I could not generate an answer."
+            try:
+                error_data = response.json()
+                error_message = error_data.get(
+                    "error", {}
+                ).get(
+                    "message",
+                    "Unknown Gemini API error."
+                )
+            except ValueError:
+                error_message = "Unknown Gemini API error."
 
-    except Exception as error:
+            return (
+                "Sorry, Gemini could not answer. "
+                f"API error ({response.status_code}): {error_message}"
+            )
 
-        print(f"Gemini API error: {error}")
+        data = response.json()
+        candidates = data.get("candidates", [])
+
+        if not candidates:
+            return "Sorry, I could not generate an answer. Please try again."
+
+        parts = candidates[0].get(
+            "content", {}
+        ).get("parts", [])
+
+        answer = "\n".join(
+            part.get("text", "")
+            for part in parts
+            if part.get("text")
+        ).strip()
+
+        return answer or "Sorry, I could not generate an answer."
+
+    except requests.exceptions.Timeout:
+        return "The assistant is taking too long to respond. Please try again."
+
+    except requests.exceptions.RequestException as error:
+        print(f"Gemini connection error: {error}")
 
         return (
-            "Sorry, the assistant is temporarily unavailable. "
+            "I cannot connect to the assistant right now. "
             "Please try again later."
         )
+
+    except Exception as error:
+        print(f"Unexpected chatbot error: {error}")
+        return "Sorry, an unexpected error occurred. Please try again."
 
 
 def display_chatbot():
@@ -624,37 +642,27 @@ def display_chatbot():
 
     st.title("🌸 Sakura Assistant")
 
-    st.markdown(
-        """
+    st.markdown("""
         <div class="chatbot-intro">
             Hello! Welcome to Sakura Sushi.
             Ask me anything about our menu, ingredients or prices.
             I will be happy to help you choose your meal! 🍣
         </div>
-        """,
-        unsafe_allow_html=True
-    )
+    """, unsafe_allow_html=True)
 
     if not get_api_key():
-
         st.warning(
             "Gemini API key not found. "
             "Please configure GEMINI_API_KEY to activate the chatbot."
         )
 
-    # Display previous messages
-
+    # Display previous messages.
     for message in st.session_state.chat_messages:
-
         with st.chat_message(message["role"]):
-
             st.markdown(message["content"])
 
-    # New user message
-
-    prompt = st.chat_input(
-        "Ask Sakura Assistant..."
-    )
+    # New user message.
+    prompt = st.chat_input("Ask Sakura Assistant...")
 
     if prompt:
 
@@ -667,10 +675,8 @@ def display_chatbot():
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
-
             with st.spinner("Sakura Assistant is thinking..."):
-
-                answer = get_gemini_response(prompt)
+                answer = get_gemini_response()
 
             st.markdown(answer)
 
@@ -679,18 +685,10 @@ def display_chatbot():
             "content": answer
         })
 
-    # Clear conversation
-
+    # Clear conversation.
     if st.session_state.chat_messages:
-
-        if st.button(
-            "🗑️ Clear conversation",
-            key="clear_chat"
-        ):
-
+        if st.button("🗑️ Clear conversation", key="clear_chat"):
             st.session_state.chat_messages = []
-            st.session_state.gemini_chat = None
-
             st.rerun()
 
 
@@ -701,7 +699,6 @@ def display_chatbot():
 header_left, header_right = st.columns([3, 1])
 
 with header_left:
-
     st.markdown(
         '<div class="brand">🌸 SAKURA <span>SUSHI</span></div>'
         '<div class="subtitle">'
@@ -711,7 +708,6 @@ with header_left:
     )
 
 with header_right:
-
     st.markdown(
         f"<div style='text-align:right;padding-top:15px;'>"
         f"🛒 <b>{get_cart_count()}</b> items</div>",
@@ -726,7 +722,6 @@ st.write("")
 # ==========================================================
 
 navigation = [
-
     ("Home", "⌂"),
     ("Starters", "🥢"),
     ("Main Dishes", "🍣"),
@@ -735,15 +730,12 @@ navigation = [
     ("Set Menus", "🍱"),
     ("Cart", "🛒"),
     ("Chatbot", "💬")
-
 ]
 
 nav_cols = st.columns(len(navigation))
 
 for col, (page, icon) in zip(nav_cols, navigation):
-
     with col:
-
         label = f"{icon} {page}"
 
         if page == "Cart":
@@ -759,7 +751,6 @@ for col, (page, icon) in zip(nav_cols, navigation):
                 else "secondary"
             )
         ):
-
             navigate(page)
 
 st.divider()
@@ -794,38 +785,24 @@ def display_products(category):
                     use_container_width=True
                 )
 
-                st.markdown(
-                    f"""
+                st.markdown(f"""
                     <div class="product-card">
-
                         <div class="eyebrow">{cat}</div>
-
                         <div class="product-name">{name}</div>
-
-                        <div class="product-description">
-                            {desc}
-                        </div>
-
+                        <div class="product-description">{desc}</div>
                         <div class="product-info">
                             🍣 <b>{pieces}</b><br>
                             Ingredients: {ingredients}
                         </div>
-
-                        <div class="product-price">
-                            {money(price)}
-                        </div>
-
+                        <div class="product-price">{money(price)}</div>
                     </div>
-                    """,
-                    unsafe_allow_html=True
-                )
+                """, unsafe_allow_html=True)
 
                 if st.button(
                     "＋ Add to cart",
                     key=f"add_{pid}",
                     use_container_width=True
                 ):
-
                     add_to_cart(pid)
                     st.rerun()
 
@@ -836,30 +813,21 @@ def display_products(category):
 
 if st.session_state.page == "Home":
 
-    st.markdown(
-        """
+    st.markdown("""
         <div class="hero">
-
-            <div class="eyebrow">
-                WELCOME TO SAKURA SUSHI
-            </div>
-
+            <div class="eyebrow">WELCOME TO SAKURA SUSHI</div>
             <h1>
                 Discover the art of<br>
                 <span style="color:#A52A35;">
                     Japanese cuisine.
                 </span>
             </h1>
-
             <p>
                 Fresh ingredients. Authentic flavours.
                 A little taste of Japan.
             </p>
-
         </div>
-        """,
-        unsafe_allow_html=True
-    )
+    """, unsafe_allow_html=True)
 
     st.markdown("## A little taste of Japan 🌸")
 
@@ -871,32 +839,26 @@ if st.session_state.page == "Home":
     st.markdown("### Explore our menu")
 
     descriptions = {
-
         "Starters": (
             "🥢",
             "Start your meal with Japanese favourites."
         ),
-
         "Main Dishes": (
             "🍣",
             "Discover our sushi and signature rolls."
         ),
-
         "Desserts": (
             "🍡",
             "Finish your meal with something sweet."
         ),
-
         "Drinks": (
             "🍵",
             "Refreshing drinks to accompany your meal."
         ),
-
         "Set Menus": (
             "🍱",
             "Generous combinations, perfect for sharing."
         )
-
     }
 
     category_columns = st.columns(3)
@@ -907,34 +869,19 @@ if st.session_state.page == "Home":
 
         with category_columns[index % 3]:
 
-            st.markdown(
-                f"""
-                <div class="product-card"
-                     style="min-height:130px;">
-
-                    <div style="font-size:30px;">
-                        {emoji}
-                    </div>
-
-                    <div class="product-name">
-                        {category}
-                    </div>
-
-                    <div class="product-description">
-                        {description}
-                    </div>
-
+            st.markdown(f"""
+                <div class="product-card" style="min-height:130px;">
+                    <div style="font-size:30px;">{emoji}</div>
+                    <div class="product-name">{category}</div>
+                    <div class="product-description">{description}</div>
                 </div>
-                """,
-                unsafe_allow_html=True
-            )
+            """, unsafe_allow_html=True)
 
             if st.button(
                 f"Discover {category} →",
                 key=f"category_{category}",
                 use_container_width=True
             ):
-
                 navigate(category)
 
     st.divider()
@@ -942,13 +889,9 @@ if st.session_state.page == "Home":
     st.markdown("## Customer favourites")
 
     favourites = [13, 17, 24]
-
     favourite_columns = st.columns(3)
 
-    for col, pid in zip(
-        favourite_columns,
-        favourites
-    ):
+    for col, pid in zip(favourite_columns, favourites):
 
         product = PRODUCTS[pid]
 
@@ -960,19 +903,14 @@ if st.session_state.page == "Home":
             )
 
             st.markdown(f"### {product[1]}")
-
             st.caption(product[3])
-
-            st.markdown(
-                f"**{money(product[6])}**"
-            )
+            st.markdown(f"**{money(product[6])}**")
 
             if st.button(
                 "Add to cart",
                 key=f"favourite_{pid}",
                 use_container_width=True
             ):
-
                 add_to_cart(pid)
                 st.rerun()
 
@@ -986,36 +924,19 @@ elif st.session_state.page in CATEGORIES:
     category = st.session_state.page
 
     titles = {
-
         "Starters": "Japanese Starters",
-
         "Main Dishes": "Our Sushi & Japanese Dishes",
-
         "Desserts": "A Sweet Japanese Moment",
-
         "Drinks": "Japanese Drinks",
-
         "Set Menus": "Our Special Set Menus"
-
     }
 
     subtitles = {
-
-        "Starters":
-            "Begin your meal with our Japanese starters.",
-
-        "Main Dishes":
-            "Discover our maki, nigiri, sashimi and signature rolls.",
-
-        "Desserts":
-            "Finish your experience with a delicious treat.",
-
-        "Drinks":
-            "Refreshing drinks to accompany your meal.",
-
-        "Set Menus":
-            "Generous combinations, perfect for lunch or sharing."
-
+        "Starters": "Begin your meal with our Japanese starters.",
+        "Main Dishes": "Discover our maki, nigiri, sashimi and signature rolls.",
+        "Desserts": "Finish your experience with a delicious treat.",
+        "Drinks": "Refreshing drinks to accompany your meal.",
+        "Set Menus": "Generous combinations, perfect for lunch or sharing."
     }
 
     st.markdown(
@@ -1026,9 +947,7 @@ elif st.session_state.page in CATEGORIES:
     )
 
     st.title(titles[category])
-
     st.write(subtitles[category])
-
     st.divider()
 
     display_products(category)
@@ -1048,7 +967,6 @@ elif st.session_state.page == "Cart":
     )
 
     st.title("Your Shopping Cart")
-
     st.write("Review your order before checkout.")
 
     if not st.session_state.cart:
@@ -1063,7 +981,6 @@ elif st.session_state.page == "Cart":
         for pid in list(st.session_state.cart.keys()):
 
             product = PRODUCTS[pid]
-
             quantity = st.session_state.cart[pid]
 
             st.markdown(
@@ -1071,16 +988,10 @@ elif st.session_state.page == "Cart":
                 unsafe_allow_html=True
             )
 
-            image_col, details_col, price_col = st.columns(
-                [1, 3, 1]
-            )
+            image_col, details_col, price_col = st.columns([1, 3, 1])
 
             with image_col:
-
-                st.image(
-                    product[7],
-                    width=130
-                )
+                st.image(product[7], width=130)
 
             with details_col:
 
@@ -1091,94 +1002,54 @@ elif st.session_state.page == "Cart":
                     f"{money(product[6])} per item"
                 )
 
-                q1, q2, q3, q4 = st.columns(
-                    [1, 1, 1, 2]
-                )
+                q1, q2, q3, q4 = st.columns([1, 1, 1, 2])
 
                 with q1:
-
-                    if st.button(
-                        "−",
-                        key=f"minus_{pid}"
-                    ):
-
+                    if st.button("−", key=f"minus_{pid}"):
                         update_quantity(pid, -1)
                         st.rerun()
 
                 with q2:
-
                     st.markdown(f"**{quantity}**")
 
                 with q3:
-
-                    if st.button(
-                        "+",
-                        key=f"plus_{pid}"
-                    ):
-
+                    if st.button("+", key=f"plus_{pid}"):
                         update_quantity(pid, 1)
                         st.rerun()
 
                 with q4:
-
-                    if st.button(
-                        "Remove",
-                        key=f"remove_{pid}"
-                    ):
-
+                    if st.button("Remove", key=f"remove_{pid}"):
                         st.session_state.cart.pop(pid, None)
                         st.rerun()
 
             with price_col:
-
                 st.markdown(
                     f"**{money(product[6] * quantity)}**"
                 )
 
-            st.markdown(
-                "</div>",
-                unsafe_allow_html=True
-            )
+            st.markdown("</div>", unsafe_allow_html=True)
 
         total = get_total()
 
-        st.markdown(
-            f"""
+        st.markdown(f"""
             <div class="total-box">
-
-                <div style="
-                    display:flex;
-                    justify-content:space-between;
-                ">
-
+                <div style="display:flex;justify-content:space-between;">
                     <span>Subtotal</span>
                     <b>{money(total)}</b>
-
                 </div>
-
                 <div class="total-final">
-
                     <span>Total</span>
                     <span>{money(total)}</span>
-
                 </div>
-
             </div>
-            """,
-            unsafe_allow_html=True
-        )
+        """, unsafe_allow_html=True)
 
         st.markdown("## Delivery Information")
 
         name = st.text_input("Full name")
-
         email = st.text_input("Email address")
-
         address = st.text_area("Delivery address")
-
-        notes = st.text_area(
-            "Order notes (optional)"
-        )
+        notes = st.text_area("Order notes (optional)")
 
         st.caption(
             "Demo checkout only. This version does not process "
@@ -1196,7 +1067,6 @@ elif st.session_state.page == "Cart":
                 or not email.strip()
                 or not address.strip()
             ):
-
                 st.error(
                     "Please complete your name, email "
                     "and delivery address."
@@ -1206,10 +1076,7 @@ elif st.session_state.page == "Cart":
                 "@" not in email
                 or "." not in email.split("@")[-1]
             ):
-
-                st.error(
-                    "Please enter a valid email address."
-                )
+                st.error("Please enter a valid email address.")
 
             else:
 
@@ -1220,33 +1087,21 @@ elif st.session_state.page == "Cart":
                     product = PRODUCTS[pid]
 
                     order_items.append({
-
                         "name": product[1],
-
                         "quantity": quantity,
-
                         "price": product[6] * quantity
-
                     })
 
                 st.session_state.confirmation = {
-
                     "name": name,
-
                     "email": email,
-
                     "address": address,
-
                     "notes": notes,
-
                     "items": order_items,
-
                     "total": total
-
                 }
 
                 st.session_state.cart = {}
-
                 st.rerun()
 
 
@@ -1276,36 +1131,23 @@ if st.session_state.confirmation:
         expanded=True
     ):
 
-        st.markdown(
-            f"### Thank you, {order['name']}!"
-        )
+        st.markdown(f"### Thank you, {order['name']}!")
 
-        st.write(
-            f"Email: {order['email']}"
-        )
-
-        st.write(
-            f"Delivery address: {order['address']}"
-        )
+        st.write(f"Email: {order['email']}")
+        st.write(f"Delivery address: {order['address']}")
 
         st.divider()
 
         for item in order["items"]:
-
             st.write(
                 f"- {item['name']} × {item['quantity']} "
                 f"— {money(item['price'])}"
             )
 
-        st.markdown(
-            f"### Total: {money(order['total'])}"
-        )
+        st.markdown(f"### Total: {money(order['total'])}")
 
         if order["notes"]:
-
-            st.write(
-                f"Notes: {order['notes']}"
-            )
+            st.write(f"Notes: {order['notes']}")
 
         st.caption(
             "Demo order only. No payment has been collected."
@@ -1315,9 +1157,7 @@ if st.session_state.confirmation:
         "Start a new order",
         use_container_width=True
     ):
-
         st.session_state.confirmation = None
-
         navigate("Home")
 
 
@@ -1327,23 +1167,16 @@ if st.session_state.confirmation:
 
 st.divider()
 
-st.markdown(
-    """
+st.markdown("""
     <div style="
         text-align:center;
         padding:25px;
         color:#999;
     ">
-
         <h3>🌸 SAKURA SUSHI</h3>
-
         <p>
             Japanese cuisine · Fresh ingredients · Made with love
         </p>
-
         <p>© 2026 Sakura Sushi</p>
-
     </div>
-    """,
-    unsafe_allow_html=True
-)
+""", unsafe_allow_html=True)
