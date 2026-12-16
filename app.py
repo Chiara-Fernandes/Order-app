@@ -1,8 +1,6 @@
-
 import os
+import requests
 import streamlit as st
-from google import genai
-from google.genai import types
 
 # ==========================================================
 # SAKURA SUSHI
@@ -22,25 +20,26 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 # GEMINI CONFIGURATION
 # ==========================================================
 
-def get_secret(name):
-    """Get a value from Streamlit Secrets or environment variables."""
-    try:
-        return st.secrets[name]
-    except Exception:
-        return os.getenv(name, "")
-
-
 def get_api_key():
-    return get_secret("GOOGLE_API_KEY")
+    try:
+        key = st.secrets.get("GEMINI_API_KEY", "")
+        if key:
+            return key
+
+        key = st.secrets.get("gemini", {}).get("api_key", "")
+        if key:
+            return key
+    except Exception:
+        pass
+
+    return os.getenv("GEMINI_API_KEY", "")
 
 
-def get_ai_client():
-    api_key = get_api_key()
-
-    if not api_key:
-        return None
-
-    return genai.Client(api_key=api_key)
+def get_gemini_api_url():
+    return (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        f"models/{GEMINI_MODEL}:generateContent"
+    )
 
 
 # ==========================================================
@@ -433,9 +432,6 @@ if "confirmation" not in st.session_state:
 if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = []
 
-if "gemini_chat" not in st.session_state:
-    st.session_state.gemini_chat = None
-
 
 # ==========================================================
 # GENERAL FUNCTIONS
@@ -483,11 +479,9 @@ def navigate(page):
 # ==========================================================
 
 def build_menu_context():
-
     menu = []
 
     for product in products:
-
         pid, name, category, quantity, description, ingredients, price, image = product
 
         menu.append(f"""
@@ -502,19 +496,12 @@ Price: {money(price)}
     return "\n".join(menu)
 
 
-def create_gemini_chat():
-
-    client = get_ai_client()
-
-    if client is None:
-        return None
-
-    system_instruction = f"""
+def build_system_instruction():
+    return f"""
 You are Sakura Assistant, the virtual assistant of Sakura Sushi,
 a Japanese restaurant.
 
 YOUR ROLE:
-
 1. Help customers discover the menu.
 2. Recommend sushi, starters, desserts and drinks.
 3. Explain ingredients and portions.
@@ -524,7 +511,6 @@ YOUR ROLE:
 7. Help customers understand the demo checkout.
 
 IMPORTANT RULES:
-
 - Be friendly, polite and welcoming.
 - Reply in the same language as the customer.
 - You can communicate in English, French and Vietnamese.
@@ -540,50 +526,110 @@ IMPORTANT RULES:
 - Tell customers to use the Add to cart buttons.
 
 OFFICIAL SAKURA SUSHI MENU:
-
 {build_menu_context()}
 """
 
-    return client.chats.create(
-        model=GEMINI_MODEL,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            max_output_tokens=700,
-            temperature=0.7
-        )
-    )
 
+def get_gemini_response():
 
-def get_gemini_response(user_message):
+    api_key = get_api_key()
 
-    if st.session_state.gemini_chat is None:
-        st.session_state.gemini_chat = create_gemini_chat()
-
-    if st.session_state.gemini_chat is None:
+    if not api_key:
         return (
             "The chatbot is not configured yet. "
-            "Please add your GOOGLE_API_KEY in Streamlit Secrets."
+            "Please add your Gemini API key in Streamlit Secrets."
         )
+
+    # Build the conversation history for Gemini.
+    contents = []
+
+    for message in st.session_state.chat_messages:
+        role = "user" if message["role"] == "user" else "model"
+
+        contents.append({
+            "role": role,
+            "parts": [{"text": message["content"]}]
+        })
+
+    payload = {
+        "system_instruction": {
+            "parts": [
+                {"text": build_system_instruction()}
+            ]
+        },
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.7,
+            "maxOutputTokens": 700
+        }
+    }
 
     try:
-
-        response = st.session_state.gemini_chat.send_message(
-            user_message
+        response = requests.post(
+            get_gemini_api_url(),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key
+            },
+            json=payload,
+            timeout=45
         )
 
-        if response.text:
-            return response.text
+        if response.status_code != 200:
+            print(
+                "Gemini API error:",
+                response.status_code,
+                response.text
+            )
 
-        return "Sorry, I could not generate an answer."
+            try:
+                error_data = response.json()
+                error_message = error_data.get(
+                    "error", {}
+                ).get(
+                    "message",
+                    "Unknown Gemini API error."
+                )
+            except ValueError:
+                error_message = "Unknown Gemini API error."
 
-    except Exception as error:
+            return (
+                "Sorry, Gemini could not answer. "
+                f"API error ({response.status_code}): {error_message}"
+            )
 
-        print(f"Gemini API error: {error}")
+        data = response.json()
+        candidates = data.get("candidates", [])
+
+        if not candidates:
+            return "Sorry, I could not generate an answer. Please try again."
+
+        parts = candidates[0].get(
+            "content", {}
+        ).get("parts", [])
+
+        answer = "\n".join(
+            part.get("text", "")
+            for part in parts
+            if part.get("text")
+        ).strip()
+
+        return answer or "Sorry, I could not generate an answer."
+
+    except requests.exceptions.Timeout:
+        return "The assistant is taking too long to respond. Please try again."
+
+    except requests.exceptions.RequestException as error:
+        print(f"Gemini connection error: {error}")
 
         return (
-            "Sorry, the assistant is temporarily unavailable. "
+            "I cannot connect to the assistant right now. "
             "Please try again later."
         )
+
+    except Exception as error:
+        print(f"Unexpected chatbot error: {error}")
+        return "Sorry, an unexpected error occurred. Please try again."
 
 
 def display_chatbot():
@@ -604,19 +650,17 @@ def display_chatbot():
     """, unsafe_allow_html=True)
 
     if not get_api_key():
-
         st.warning(
             "Gemini API key not found. "
-            "Please configure GOOGLE_API_KEY in Streamlit Secrets."
+            "Please configure GEMINI_API_KEY to activate the chatbot."
         )
 
-    # Display conversation history
+    # Display previous messages.
     for message in st.session_state.chat_messages:
-
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    # New message
+    # New user message.
     prompt = st.chat_input("Ask Sakura Assistant...")
 
     if prompt:
@@ -630,10 +674,8 @@ def display_chatbot():
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
-
             with st.spinner("Sakura Assistant is thinking..."):
-
-                answer = get_gemini_response(prompt)
+                answer = get_gemini_response()
 
             st.markdown(answer)
 
@@ -642,13 +684,10 @@ def display_chatbot():
             "content": answer
         })
 
-    # Clear conversation
+    # Clear conversation.
     if st.session_state.chat_messages:
-
         if st.button("🗑️ Clear conversation", key="clear_chat"):
-
             st.session_state.chat_messages = []
-            st.session_state.gemini_chat = None
             st.rerun()
 
 
@@ -659,7 +698,6 @@ def display_chatbot():
 header_left, header_right = st.columns([3, 1])
 
 with header_left:
-
     st.markdown(
         '<div class="brand">🌸 SAKURA <span>SUSHI</span></div>'
         '<div class="subtitle">'
@@ -669,7 +707,6 @@ with header_left:
     )
 
 with header_right:
-
     st.markdown(
         f"<div style='text-align:right;padding-top:15px;'>"
         f"🛒 <b>{get_cart_count()}</b> items</div>",
@@ -697,9 +734,7 @@ navigation = [
 nav_cols = st.columns(len(navigation))
 
 for col, (page, icon) in zip(nav_cols, navigation):
-
     with col:
-
         label = f"{icon} {page}"
 
         if page == "Cart":
